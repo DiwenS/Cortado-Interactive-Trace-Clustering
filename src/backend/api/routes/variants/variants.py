@@ -9,7 +9,7 @@ from cortado_core.clustering.variant_clusterer_adapter import calculate_clusters
 from cortado_core.models.infix_type import InfixType
 from cortado_core.utils.split_graph import ConcurrencyGroup, Group
 from pm4py.objects.log.obj import Trace
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 
 import cache.cache as cache
 from api.routes.variants.models import (
@@ -22,6 +22,10 @@ from api.routes.variants.utils import (
     get_fragment_counts,
     get_trace_counts,
     map_clusters,
+)
+from api.routes.variants.constrained_clustering import (
+    ConstraintError,
+    apply_constraints,
 )
 from cache import cache_util
 
@@ -92,7 +96,7 @@ def sort_variant(payload: GroupToSort):
     }
     return res
 
-
+"""
 @router.post("/cluster")
 def cluster(params: ClusteringParameters):
     variants: List[Group] = cache_util.get_variant_list(True)
@@ -102,7 +106,29 @@ def cluster(params: ClusteringParameters):
     )
     result = map_clusters(clusters)
     return result
+"""
 
+@router.post("/cluster")
+def cluster(params: ClusteringParameters):
+    variants: List[Group] = cache_util.get_variant_list(True)
+    clusterer: Clusterer = get_clusterer(params)
+
+    clusters: List[List[Group]] = calculate_clusters(
+        variants=variants, clusterer=clusterer
+    )
+
+    if params.constraints is not None:
+        try:
+            clusters = apply_constraints(
+                clusters=clusters,
+                must_link=params.constraints.must_link,
+                cannot_link=params.constraints.cannot_link,
+            )
+        except ConstraintError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from None
+
+    result = map_clusters(clusters)
+    return result
 
 @router.post("/caseStatistics")
 def calculateStatistics(query: IdQuery):
