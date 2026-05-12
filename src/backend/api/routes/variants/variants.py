@@ -96,17 +96,6 @@ def sort_variant(payload: GroupToSort):
     }
     return res
 
-"""
-@router.post("/cluster")
-def cluster(params: ClusteringParameters):
-    variants: List[Group] = cache_util.get_variant_list(True)
-    clusterer: Clusterer = get_clusterer(params)
-    clusters: List[List[Group]] = calculate_clusters(
-        variants=variants, clusterer=clusterer
-    )
-    result = map_clusters(clusters)
-    return result
-"""
 
 @router.post("/cluster")
 def cluster(params: ClusteringParameters):

@@ -16,14 +16,18 @@ Post-processing strategy:
 1. Must-link constraints merge the clusters that contain linked variants.
 2. Cannot-link conflicts are repaired by moving one conflicting variant
    or must-link component to the most similar legal cluster.
-3. If no legal target cluster exists, the moved component becomes a new
+3. If both candidate components have the same size, the component that is
+   less similar to the remaining source cluster is moved.
+4. If no legal target cluster exists, the moved component becomes a new
    singleton cluster.
+5. A repair iteration limit prevents non-termination in complex cases.
 
 The similarity used for reassignment is a lightweight heuristic based on
-shared activity labels. It is only used for post-processing and does not
+activity-label counts. It is only used for post-processing and does not
 replace Cortado's original distance measure.
 """
 
+from collections import Counter
 from typing import Dict, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
@@ -112,7 +116,14 @@ def _normalize_constraints(
 
     normalized = []
 
-    for left, right in constraints:
+    for pair in constraints:
+        if len(pair) != 2:
+            raise ConstraintError(
+                f"Invalid constraint {pair}. "
+                f"Each constraint must contain exactly two variant bids."
+            )
+
+        left, right = pair
         left = int(left)
         right = int(right)
 
@@ -251,11 +262,25 @@ def _repair_cannot_link_conflicts(
     if not cannot_link:
         return clusters
 
+
     repaired_clusters = [list(cluster) for cluster in clusters]
+
+    total_bids = len(_get_all_bids_from_clusters(repaired_clusters))
+    max_iterations = max(1, len(cannot_link) * max(1, total_bids) * 2)
+    iteration_count = 0
 
     changed = True
 
     while changed:
+        iteration_count += 1
+
+        if iteration_count > max_iterations:
+            raise ConstraintError(
+                "Could not repair all cannot-link constraints within the "
+                "iteration limit. The constraints may be too complex for the "
+                "current post-processing heuristic."
+            )
+
         changed = False
 
         for source_cluster_index, source_cluster in enumerate(repaired_clusters):
@@ -276,6 +301,7 @@ def _repair_cannot_link_conflicts(
                 left_bid=left_bid,
                 right_bid=right_bid,
                 cluster_bids=source_bids,
+                bid_to_group=bid_to_group,
                 must_link_components=must_link_components,
             )
 
@@ -303,6 +329,18 @@ def _repair_cannot_link_conflicts(
     return [cluster for cluster in repaired_clusters if len(cluster) > 0]
 
 
+def _get_all_bids_from_clusters(clusters: List[List[Group]]) -> Set[int]:
+    all_bids: Set[int] = set()
+
+    for cluster in clusters:
+        if not cluster:
+            continue
+
+        all_bids.update(_get_bid_to_group_mapping(cluster).keys())
+
+    return all_bids
+
+
 def _find_cannot_link_violation(
     cluster_bids: Set[int],
     cannot_link: List[ConstraintPair],
@@ -318,13 +356,19 @@ def _choose_moving_component(
     left_bid: int,
     right_bid: int,
     cluster_bids: Set[int],
+    bid_to_group: Dict[int, Group],
     must_link_components: UnionFind,
 ) -> Set[int]:
     """
     Choose which side of a cannot-link conflict should be moved.
 
-    We move the smaller must-link component because this changes the original
-    clustering result as little as possible.
+    Primary rule:
+    - Move the smaller must-link component to minimize changes to the original
+      clustering result.
+
+    Tie-break rule:
+    - If both components have the same size, move the component that is less
+      similar to the remaining variants in the source cluster.
     """
 
     left_component = _get_component_bids(
@@ -342,7 +386,52 @@ def _choose_moving_component(
     if len(left_component) < len(right_component):
         return left_component
 
+    if len(right_component) < len(left_component):
+        return right_component
+
+    left_similarity = _calculate_component_similarity_to_remaining_cluster(
+        component_bids=left_component,
+        bid_to_group=bid_to_group,
+    )
+
+    right_similarity = _calculate_component_similarity_to_remaining_cluster(
+        component_bids=right_component,
+        bid_to_group=bid_to_group,
+    )
+
+    if left_similarity < right_similarity:
+        return left_component
+
+    if right_similarity < left_similarity:
+        return right_component
+
+    # Deterministic fallback for fully equal cases.
+    # This avoids depending on set iteration order.
+    if min(left_component) > min(right_component):
+        return left_component
+
     return right_component
+
+
+def _calculate_component_similarity_to_remaining_cluster(
+    component_bids: Set[int],
+    bid_to_group: Dict[int, Group],
+) -> float:
+    component_groups = [
+        group for bid, group in bid_to_group.items() if bid in component_bids
+    ]
+
+    remaining_groups = [
+        group for bid, group in bid_to_group.items() if bid not in component_bids
+    ]
+
+    if not remaining_groups:
+        return 0.0
+
+    return _calculate_group_list_similarity(
+        left_groups=component_groups,
+        right_groups=remaining_groups,
+    )
 
 
 def _get_component_bids(
@@ -419,20 +508,30 @@ def _calculate_group_list_similarity(
     """
     Calculate a lightweight similarity score between two groups of variants.
 
-    The score is based on Jaccard similarity over activity labels:
-    shared labels / all labels
+    The score is based on weighted Jaccard similarity over activity-label counts:
+
+    sum(min(count_left(label), count_right(label)))
+    /
+    sum(max(count_left(label), count_right(label)))
 
     This is only a local heuristic for reassignment during post-processing.
     """
 
-    left_labels = _extract_activity_labels_from_groups(left_groups)
-    right_labels = _extract_activity_labels_from_groups(right_groups)
+    left_counts = _extract_activity_label_counts_from_groups(left_groups)
+    right_counts = _extract_activity_label_counts_from_groups(right_groups)
 
-    if not left_labels or not right_labels:
+    all_labels = set(left_counts.keys()).union(right_counts.keys())
+
+    if not all_labels:
         return 0.0
 
-    intersection_size = len(left_labels.intersection(right_labels))
-    union_size = len(left_labels.union(right_labels))
+    intersection_size = sum(
+        min(left_counts[label], right_counts[label]) for label in all_labels
+    )
+
+    union_size = sum(
+        max(left_counts[label], right_counts[label]) for label in all_labels
+    )
 
     if union_size == 0:
         return 0.0
@@ -440,39 +539,45 @@ def _calculate_group_list_similarity(
     return intersection_size / union_size
 
 
-def _extract_activity_labels_from_groups(groups: List[Group]) -> Set[str]:
-    labels: Set[str] = set()
+def _extract_activity_label_counts_from_groups(groups: List[Group]) -> Counter:
+    label_counts = Counter()
 
     for group in groups:
         try:
             serialized_group = group.serialize()
-            labels.update(_extract_activity_labels_from_serialized(serialized_group))
+            label_counts.update(
+                _extract_activity_label_counts_from_serialized(serialized_group)
+            )
         except Exception:
-            labels.add(str(group))
+            label_counts.update([str(group)])
 
-    return labels
+    return label_counts
 
 
-def _extract_activity_labels_from_serialized(serialized) -> Set[str]:
-    labels: Set[str] = set()
+def _extract_activity_label_counts_from_serialized(serialized) -> Counter:
+    label_counts = Counter()
 
     if isinstance(serialized, dict):
         if "leaf" in serialized:
             leaf = serialized["leaf"]
 
             if isinstance(leaf, list):
-                labels.update(str(label) for label in leaf)
+                label_counts.update(str(label) for label in leaf)
             else:
-                labels.add(str(leaf))
+                label_counts.update([str(leaf)])
 
         for value in serialized.values():
-            labels.update(_extract_activity_labels_from_serialized(value))
+            label_counts.update(
+                _extract_activity_label_counts_from_serialized(value)
+            )
 
     elif isinstance(serialized, list):
         for element in serialized:
-            labels.update(_extract_activity_labels_from_serialized(element))
+            label_counts.update(
+                _extract_activity_label_counts_from_serialized(element)
+            )
 
-    return labels
+    return label_counts
 
 
 def _get_bid_to_group_mapping(cluster: List[Group]) -> Dict[int, Group]:
