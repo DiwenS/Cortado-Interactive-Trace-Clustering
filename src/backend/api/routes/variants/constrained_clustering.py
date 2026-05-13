@@ -22,13 +22,14 @@ Post-processing strategy:
    singleton cluster.
 5. A repair iteration limit prevents non-termination in complex cases.
 
-The similarity used for reassignment is a lightweight heuristic based on
-activity-label counts. It is only used for post-processing and does not
-replace Cortado's original distance measure.
+The similarity used for reassignment is a lightweight structural heuristic.
+It combines activity-label counts, direct-follow relations, and parallel
+relations. It is only used for post-processing and does not replace Cortado's
+original distance measure.
 """
 
 from collections import Counter
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
 from cache import cache_util
@@ -501,36 +502,111 @@ def _is_legal_target_cluster(
     return True
 
 
+
+ACTIVITY_SIMILARITY_WEIGHT = 0.5
+DIRECT_FOLLOW_SIMILARITY_WEIGHT = 0.3
+PARALLEL_SIMILARITY_WEIGHT = 0.2
+
+
 def _calculate_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
 ) -> float:
     """
-    Calculate a lightweight similarity score between two groups of variants.
+    Calculate a lightweight structural similarity score between two groups of
+    variants.
 
-    The score is based on weighted Jaccard similarity over activity-label counts:
+    The baseline combines three feature types:
+    1. activity-label counts
+    2. direct-follow relations
+    3. parallel relations
 
-    sum(min(count_left(label), count_right(label)))
-    /
-    sum(max(count_left(label), count_right(label)))
+    This is inspired by graph/neighborhood-based similarity, but intentionally
+    remains much simpler than full GED or neighborhood-tree matching.
 
-    This is only a local heuristic for reassignment during post-processing.
+    The score is only used as a local heuristic for reassignment during
+    cannot-link post-processing.
     """
 
-    left_counts = _extract_activity_label_counts_from_groups(left_groups)
-    right_counts = _extract_activity_label_counts_from_groups(right_groups)
+    (
+        left_activity_counts,
+        left_direct_follow_counts,
+        left_parallel_counts,
+    ) = _extract_structural_features_from_groups(left_groups)
 
-    all_labels = set(left_counts.keys()).union(right_counts.keys())
+    (
+        right_activity_counts,
+        right_direct_follow_counts,
+        right_parallel_counts,
+    ) = _extract_structural_features_from_groups(right_groups)
 
-    if not all_labels:
+    weighted_similarity_sum = 0.0
+    active_weight_sum = 0.0
+
+    # Activity counts are the stable base signal.
+    if left_activity_counts or right_activity_counts:
+        activity_similarity = _weighted_jaccard_counter(
+            left_activity_counts,
+            right_activity_counts,
+        )
+        weighted_similarity_sum += (
+            ACTIVITY_SIMILARITY_WEIGHT * activity_similarity
+        )
+        active_weight_sum += ACTIVITY_SIMILARITY_WEIGHT
+
+    # Direct-follow relations capture sequential structure.
+    if left_direct_follow_counts or right_direct_follow_counts:
+        direct_follow_similarity = _weighted_jaccard_counter(
+            left_direct_follow_counts,
+            right_direct_follow_counts,
+        )
+        weighted_similarity_sum += (
+            DIRECT_FOLLOW_SIMILARITY_WEIGHT * direct_follow_similarity
+        )
+        active_weight_sum += DIRECT_FOLLOW_SIMILARITY_WEIGHT
+
+    # Parallel relations capture concurrency structure.
+    if left_parallel_counts or right_parallel_counts:
+        parallel_similarity = _weighted_jaccard_counter(
+            left_parallel_counts,
+            right_parallel_counts,
+        )
+        weighted_similarity_sum += (
+            PARALLEL_SIMILARITY_WEIGHT * parallel_similarity
+        )
+        active_weight_sum += PARALLEL_SIMILARITY_WEIGHT
+
+    if active_weight_sum == 0:
+        return 0.0
+
+    return weighted_similarity_sum / active_weight_sum
+
+
+def _weighted_jaccard_counter(
+    left_counts: Counter,
+    right_counts: Counter,
+) -> float:
+    """
+    Weighted Jaccard similarity for Counter-like feature vectors.
+
+    sum(min(count_left(feature), count_right(feature)))
+    /
+    sum(max(count_left(feature), count_right(feature)))
+    """
+
+    all_features = set(left_counts.keys()).union(right_counts.keys())
+
+    if not all_features:
         return 0.0
 
     intersection_size = sum(
-        min(left_counts[label], right_counts[label]) for label in all_labels
+        min(left_counts[feature], right_counts[feature])
+        for feature in all_features
     )
 
     union_size = sum(
-        max(left_counts[label], right_counts[label]) for label in all_labels
+        max(left_counts[feature], right_counts[feature])
+        for feature in all_features
     )
 
     if union_size == 0:
@@ -539,45 +615,266 @@ def _calculate_group_list_similarity(
     return intersection_size / union_size
 
 
-def _extract_activity_label_counts_from_groups(groups: List[Group]) -> Counter:
-    label_counts = Counter()
+def _extract_structural_features_from_groups(
+    groups: List[Group],
+) -> Tuple[Counter, Counter, Counter]:
+    """
+    Extract structural features from a list of Cortado variant groups.
+
+    Returns:
+    - activity-label counts
+    - direct-follow relation counts
+    - parallel relation counts
+    """
+
+    activity_counts = Counter()
+    direct_follow_counts = Counter()
+    parallel_counts = Counter()
 
     for group in groups:
         try:
             serialized_group = group.serialize()
-            label_counts.update(
-                _extract_activity_label_counts_from_serialized(serialized_group)
-            )
+
+            (
+                group_activity_counts,
+                group_direct_follow_counts,
+                group_parallel_counts,
+                _,
+                _,
+                _,
+            ) = _extract_structural_features_from_serialized(serialized_group)
+
+            activity_counts.update(group_activity_counts)
+            direct_follow_counts.update(group_direct_follow_counts)
+            parallel_counts.update(group_parallel_counts)
+
         except Exception:
-            label_counts.update([str(group)])
+            # Fallback: keep the heuristic robust even if serialization changes.
+            activity_counts.update([str(group)])
 
-    return label_counts
+    return activity_counts, direct_follow_counts, parallel_counts
 
 
-def _extract_activity_label_counts_from_serialized(serialized) -> Counter:
-    label_counts = Counter()
+def _extract_structural_features_from_serialized(
+    serialized: Any,
+) -> Tuple[Counter, Counter, Counter, Set[str], Set[str], Set[str]]:
+    """
+    Recursively extract structural features from a serialized Cortado group.
+
+    Returns:
+    - activity counts
+    - direct-follow counts
+    - parallel counts
+    - start labels
+    - end labels
+    - all labels
+    """
+
+    activity_counts = Counter()
+    direct_follow_counts = Counter()
+    parallel_counts = Counter()
 
     if isinstance(serialized, dict):
         if "leaf" in serialized:
-            leaf = serialized["leaf"]
+            labels = _normalize_leaf_labels(serialized["leaf"])
+            activity_counts.update(labels)
 
-            if isinstance(leaf, list):
-                label_counts.update(str(label) for label in leaf)
-            else:
-                label_counts.update([str(leaf)])
+            label_set = set(labels)
+            return (
+                activity_counts,
+                direct_follow_counts,
+                parallel_counts,
+                label_set,
+                label_set,
+                label_set,
+            )
+
+        if "follows" in serialized:
+            children = _normalize_children(serialized["follows"])
+
+            sequence_start_labels: Set[str] = set()
+            sequence_end_labels: Set[str] = set()
+            sequence_all_labels: Set[str] = set()
+
+            previous_end_labels: Set[str] = set()
+
+            for child in children:
+                (
+                    child_activity_counts,
+                    child_direct_follow_counts,
+                    child_parallel_counts,
+                    child_start_labels,
+                    child_end_labels,
+                    child_all_labels,
+                ) = _extract_structural_features_from_serialized(child)
+
+                activity_counts.update(child_activity_counts)
+                direct_follow_counts.update(child_direct_follow_counts)
+                parallel_counts.update(child_parallel_counts)
+
+                if previous_end_labels and child_start_labels:
+                    for left_label in previous_end_labels:
+                        for right_label in child_start_labels:
+                            direct_follow_counts.update(
+                                [(left_label, right_label)]
+                            )
+
+                if not sequence_start_labels:
+                    sequence_start_labels = set(child_start_labels)
+
+                if child_end_labels:
+                    sequence_end_labels = set(child_end_labels)
+
+                sequence_all_labels.update(child_all_labels)
+                previous_end_labels = set(child_end_labels)
+
+            return (
+                activity_counts,
+                direct_follow_counts,
+                parallel_counts,
+                sequence_start_labels,
+                sequence_end_labels,
+                sequence_all_labels,
+            )
+
+        if "parallel" in serialized:
+            children = _normalize_children(serialized["parallel"])
+
+            parallel_start_labels: Set[str] = set()
+            parallel_end_labels: Set[str] = set()
+            parallel_all_labels: Set[str] = set()
+            child_label_sets: List[Set[str]] = []
+
+            for child in children:
+                (
+                    child_activity_counts,
+                    child_direct_follow_counts,
+                    child_parallel_counts,
+                    child_start_labels,
+                    child_end_labels,
+                    child_all_labels,
+                ) = _extract_structural_features_from_serialized(child)
+
+                activity_counts.update(child_activity_counts)
+                direct_follow_counts.update(child_direct_follow_counts)
+                parallel_counts.update(child_parallel_counts)
+
+                parallel_start_labels.update(child_start_labels)
+                parallel_end_labels.update(child_end_labels)
+                parallel_all_labels.update(child_all_labels)
+
+                if child_all_labels:
+                    child_label_sets.append(set(child_all_labels))
+
+            # Add unordered parallel relations between labels in different
+            # parallel branches.
+            for i in range(len(child_label_sets)):
+                for j in range(i + 1, len(child_label_sets)):
+                    for left_label in child_label_sets[i]:
+                        for right_label in child_label_sets[j]:
+                            parallel_counts.update(
+                                [_as_unordered_label_pair(left_label, right_label)]
+                            )
+
+            return (
+                activity_counts,
+                direct_follow_counts,
+                parallel_counts,
+                parallel_start_labels,
+                parallel_end_labels,
+                parallel_all_labels,
+            )
+
+        # Generic fallback for other possible serialized group structures.
+        generic_start_labels: Set[str] = set()
+        generic_end_labels: Set[str] = set()
+        generic_all_labels: Set[str] = set()
 
         for value in serialized.values():
-            label_counts.update(
-                _extract_activity_label_counts_from_serialized(value)
-            )
+            (
+                child_activity_counts,
+                child_direct_follow_counts,
+                child_parallel_counts,
+                child_start_labels,
+                child_end_labels,
+                child_all_labels,
+            ) = _extract_structural_features_from_serialized(value)
 
-    elif isinstance(serialized, list):
+            activity_counts.update(child_activity_counts)
+            direct_follow_counts.update(child_direct_follow_counts)
+            parallel_counts.update(child_parallel_counts)
+
+            generic_start_labels.update(child_start_labels)
+            generic_end_labels.update(child_end_labels)
+            generic_all_labels.update(child_all_labels)
+
+        return (
+            activity_counts,
+            direct_follow_counts,
+            parallel_counts,
+            generic_start_labels,
+            generic_end_labels,
+            generic_all_labels,
+        )
+
+    if isinstance(serialized, list):
+        list_start_labels: Set[str] = set()
+        list_end_labels: Set[str] = set()
+        list_all_labels: Set[str] = set()
+
         for element in serialized:
-            label_counts.update(
-                _extract_activity_label_counts_from_serialized(element)
-            )
+            (
+                child_activity_counts,
+                child_direct_follow_counts,
+                child_parallel_counts,
+                child_start_labels,
+                child_end_labels,
+                child_all_labels,
+            ) = _extract_structural_features_from_serialized(element)
 
-    return label_counts
+            activity_counts.update(child_activity_counts)
+            direct_follow_counts.update(child_direct_follow_counts)
+            parallel_counts.update(child_parallel_counts)
+
+            list_start_labels.update(child_start_labels)
+            list_end_labels.update(child_end_labels)
+            list_all_labels.update(child_all_labels)
+
+        return (
+            activity_counts,
+            direct_follow_counts,
+            parallel_counts,
+            list_start_labels,
+            list_end_labels,
+            list_all_labels,
+        )
+
+    return (
+        activity_counts,
+        direct_follow_counts,
+        parallel_counts,
+        set(),
+        set(),
+        set(),
+    )
+
+
+def _normalize_leaf_labels(leaf: Any) -> List[str]:
+    if isinstance(leaf, list):
+        return [str(label) for label in leaf]
+
+    return [str(leaf)]
+
+
+def _normalize_children(children: Any) -> List[Any]:
+    if isinstance(children, list):
+        return children
+
+    return [children]
+
+
+def _as_unordered_label_pair(left_label: str, right_label: str) -> Tuple[str, str]:
+    return tuple(sorted((left_label, right_label)))
 
 
 def _get_bid_to_group_mapping(cluster: List[Group]) -> Dict[int, Group]:
