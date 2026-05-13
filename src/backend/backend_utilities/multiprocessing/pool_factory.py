@@ -6,7 +6,7 @@ from backend_utilities.multiprocessing.singleton import Singleton
 @Singleton
 class PoolFactory:
     def __init__(self):
-        self.pool = multiprocessing.Pool()
+        self.pool = multiprocessing.Pool(processes=4)
 
     def get_pool(self):
         return self.pool
@@ -15,4 +15,4 @@ class PoolFactory:
         self.pool.terminate()
         self.pool.join()
 
-        self.pool = multiprocessing.Pool()
+        self.pool = multiprocessing.Pool(processes=4)
