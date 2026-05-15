@@ -29,17 +29,23 @@ original distance measure.
 """
 
 from collections import Counter
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
 from cache import cache_util
 from api.routes.variants.neighborhood_tree_similarity import (
     calculate_neighborhood_tree_group_list_similarity,
+    get_pairwise_similarity_cache_stats,
 )
-
 
 ConstraintPair = Tuple[int, int]
 USE_NEIGHBORHOOD_TREE_GED_SIMILARITY = True
+
+# Temporary evaluation switches.
+# Keep them False for normal use.
+DEBUG_SIMILARITY = True
+COMPARE_JACCARD_AND_GED = True
 
 
 class ConstraintError(ValueError):
@@ -266,7 +272,8 @@ def _repair_cannot_link_conflicts(
 
     if not cannot_link:
         return clusters
-
+    
+    repair_start_time = time.perf_counter()
 
     repaired_clusters = [list(cluster) for cluster in clusters]
 
@@ -331,7 +338,18 @@ def _repair_cannot_link_conflicts(
             changed = True
             break
 
-    return [cluster for cluster in repaired_clusters if len(cluster) > 0]
+    result_clusters = [cluster for cluster in repaired_clusters if len(cluster) > 0]
+
+    if DEBUG_SIMILARITY:
+        repair_runtime_ms = (time.perf_counter() - repair_start_time) * 1000
+        print(
+            "[cannot-link-repair-runtime] "
+            f"cannot_link_count={len(cannot_link)} "
+            f"result_cluster_count={len(result_clusters)} "
+            f"runtime_ms={repair_runtime_ms:.2f}"
+        )
+
+    return result_clusters
 
 
 def _get_all_bids_from_clusters(clusters: List[List[Group]]) -> Set[int]:
@@ -403,6 +421,15 @@ def _choose_moving_component(
         component_bids=right_component,
         bid_to_group=bid_to_group,
     )
+
+    if DEBUG_SIMILARITY:
+        print(
+            "[moving-component-tiebreak] "
+            f"left_component={sorted(left_component)} "
+            f"left_similarity={left_similarity:.4f} "
+            f"right_component={sorted(right_component)} "
+            f"right_similarity={right_similarity:.4f}"
+        )
 
     if left_similarity < right_similarity:
         return left_component
@@ -484,10 +511,27 @@ def _find_best_legal_target_cluster(
             right_groups=candidate_cluster,
         )
 
+        if DEBUG_SIMILARITY:
+            print(
+                "[target-selection] "
+                f"moving_bids={sorted(moving_bids)} "
+                f"candidate_cluster_index={candidate_cluster_index} "
+                f"candidate_cluster_size={len(candidate_cluster)} "
+                f"similarity={similarity:.4f}"
+            )
+
         if similarity > best_similarity:
             best_similarity = similarity
             best_cluster_index = candidate_cluster_index
 
+    if DEBUG_SIMILARITY:
+        print(
+            "[target-selection-result] "
+            f"moving_bids={sorted(moving_bids)} "
+            f"chosen_cluster_index={best_cluster_index} "
+            f"best_similarity={best_similarity:.4f}"
+    )
+        
     return best_cluster_index
 
 
@@ -513,16 +557,59 @@ def _calculate_group_list_similarity(
     """
     Dispatch similarity calculation.
 
-    By default, use the neighborhood-tree-based GED approximation.
-    The structural Jaccard baseline is kept as a fallback for comparison
-    and runtime evaluation.
+    In evaluation mode, compute both Structural Jaccard and GED-based
+    similarity so that we can compare score differences and runtime.
+
+    In normal mode, return only the selected similarity method.
     """
 
+    if COMPARE_JACCARD_AND_GED:
+        jaccard_start = time.perf_counter()
+        jaccard_similarity = _calculate_structural_jaccard_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+        )
+        jaccard_runtime_ms = (time.perf_counter() - jaccard_start) * 1000
+
+        ged_start = time.perf_counter()
+        ged_similarity = calculate_neighborhood_tree_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+        )
+        ged_runtime_ms = (time.perf_counter() - ged_start) * 1000
+
+        if DEBUG_SIMILARITY:
+            cache_stats = get_pairwise_similarity_cache_stats()
+
+            print(
+                "[similarity-comparison] "
+                f"left_size={len(left_groups)} "
+                f"right_size={len(right_groups)} "
+                f"jaccard={jaccard_similarity:.4f} "
+                f"jaccard_ms={jaccard_runtime_ms:.2f} "
+                f"ged={ged_similarity:.4f} "
+                f"ged_ms={ged_runtime_ms:.2f} "
+                f"cache_size={cache_stats['size']} "
+                f"cache_hits={cache_stats['hits']} "
+                f"cache_misses={cache_stats['misses']}"
+            )
+            
+        if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
+            return ged_similarity
+
+        return jaccard_similarity
+
     if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
+        if DEBUG_SIMILARITY:
+            print("[similarity] using GED-based similarity")
+
         return calculate_neighborhood_tree_group_list_similarity(
             left_groups=left_groups,
             right_groups=right_groups,
         )
+
+    if DEBUG_SIMILARITY:
+        print("[similarity] using Structural Jaccard similarity")
 
     return _calculate_structural_jaccard_group_list_similarity(
         left_groups=left_groups,

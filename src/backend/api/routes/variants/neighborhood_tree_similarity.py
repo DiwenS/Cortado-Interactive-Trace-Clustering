@@ -46,6 +46,12 @@ DEPTH_DECAY = 0.5
 # Then average over all left groups.
 USE_MAX_OVER_TARGET_CLUSTER = True
 
+ENABLE_PAIRWISE_SIMILARITY_CACHE = True
+
+_PAIRWISE_SIMILARITY_CACHE: Dict[Tuple[int, int], float] = {}
+_PAIRWISE_CACHE_HITS = 0
+_PAIRWISE_CACHE_MISSES = 0
+
 
 # ---------------------------------------------------------------------------
 # Basic graph and tree structures
@@ -148,16 +154,77 @@ def calculate_neighborhood_tree_group_list_similarity(
 
     for left_group in left_groups:
         similarities = [
-            calculate_neighborhood_tree_pair_similarity(left_group, right_group)
-            for right_group in right_groups
+            _calculate_cached_neighborhood_tree_pair_similarity(left_group, right_group)
+            for right_group in right_groups       
         ]
-
+        
         if USE_MAX_OVER_TARGET_CLUSTER:
             best_scores.append(max(similarities))
         else:
             best_scores.append(sum(similarities) / len(similarities))
 
     return sum(best_scores) / len(best_scores)
+
+
+def clear_pairwise_similarity_cache() -> None:
+    """
+    Clear the pairwise GED similarity cache.
+
+    This is useful when a new event log is loaded or when we want to run
+    clean runtime measurements.
+    """
+
+    global _PAIRWISE_CACHE_HITS
+    global _PAIRWISE_CACHE_MISSES
+
+    _PAIRWISE_SIMILARITY_CACHE.clear()
+    _PAIRWISE_CACHE_HITS = 0
+    _PAIRWISE_CACHE_MISSES = 0
+
+
+def get_pairwise_similarity_cache_stats() -> Dict[str, int]:
+    return {
+        "size": len(_PAIRWISE_SIMILARITY_CACHE),
+        "hits": _PAIRWISE_CACHE_HITS,
+        "misses": _PAIRWISE_CACHE_MISSES,
+    }
+
+
+def _get_group_cache_key(group: Group) -> int:
+    """
+    Use the Cortado Group hash as a stable key for cached variants.
+
+    This matches the existing backend mapping logic, which maps clustered
+    groups back to cached variants via hash(group).
+    """
+
+    return hash(group)
+
+
+def _calculate_cached_neighborhood_tree_pair_similarity(
+    left_group: Group,
+    right_group: Group,
+) -> float:
+    global _PAIRWISE_CACHE_HITS
+    global _PAIRWISE_CACHE_MISSES
+
+    if not ENABLE_PAIRWISE_SIMILARITY_CACHE:
+        return calculate_neighborhood_tree_pair_similarity(left_group, right_group)
+
+    left_key = _get_group_cache_key(left_group)
+    right_key = _get_group_cache_key(right_group)
+
+    # Similarity is symmetric, so normalize the cache key.
+    cache_key = tuple(sorted((left_key, right_key)))
+
+    if cache_key in _PAIRWISE_SIMILARITY_CACHE:
+        _PAIRWISE_CACHE_HITS += 1
+        return _PAIRWISE_SIMILARITY_CACHE[cache_key]
+
+    _PAIRWISE_CACHE_MISSES += 1
+    similarity = calculate_neighborhood_tree_pair_similarity(left_group, right_group)
+    _PAIRWISE_SIMILARITY_CACHE[cache_key] = similarity
+    return similarity
 
 
 def calculate_neighborhood_tree_pair_similarity(
@@ -195,9 +262,33 @@ def calculate_neighborhood_tree_pair_similarity(
 
 def group_to_process_graph(group: Group) -> ProcessGraph:
     graph = ProcessGraph()
-    serialized = group.serialize()
+    serialized = _safe_serialize_group(group)
     _build_graph_from_serialized(serialized, graph)
     return graph
+
+
+def _safe_serialize_group(group: Group) -> Any:
+    """
+    Serialize a Cortado Group robustly.
+
+    Some clustered Group objects may not have DFS ids assigned yet.
+    Cortado's serialize() can fail in that case with:
+    'LeafGroup' object has no attribute 'id'
+
+    Assigning DFS ids before serialization makes the graph conversion more
+    robust for groups returned by different clustering algorithms.
+    """
+
+    try:
+        if hasattr(group, "assign_dfs_ids"):
+            group.assign_dfs_ids()
+
+        return group.serialize()
+
+    except Exception as error:
+        raise RuntimeError(
+            f"Could not serialize group for GED similarity: {error}"
+        ) from error
 
 
 def _build_graph_from_serialized(

@@ -100,6 +100,11 @@ def sort_variant(payload: GroupToSort):
 @router.post("/cluster")
 def cluster(params: ClusteringParameters):
     variants: List[Group] = cache_util.get_variant_list(True)
+
+    for variant in variants:
+        if hasattr(variant, "assign_dfs_ids"):
+            variant.assign_dfs_ids()
+
     clusterer: Clusterer = get_clusterer(params)
 
     clusters: List[List[Group]] = calculate_clusters(
