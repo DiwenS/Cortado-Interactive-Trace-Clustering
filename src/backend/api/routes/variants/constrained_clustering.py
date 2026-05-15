@@ -33,9 +33,13 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
 from cache import cache_util
+from api.routes.variants.neighborhood_tree_similarity import (
+    calculate_neighborhood_tree_group_list_similarity,
+)
 
 
 ConstraintPair = Tuple[int, int]
+USE_NEIGHBORHOOD_TREE_GED_SIMILARITY = True
 
 
 class ConstraintError(ValueError):
@@ -502,13 +506,36 @@ def _is_legal_target_cluster(
     return True
 
 
+def _calculate_group_list_similarity(
+    left_groups: List[Group],
+    right_groups: List[Group],
+) -> float:
+    """
+    Dispatch similarity calculation.
+
+    By default, use the neighborhood-tree-based GED approximation.
+    The structural Jaccard baseline is kept as a fallback for comparison
+    and runtime evaluation.
+    """
+
+    if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
+        return calculate_neighborhood_tree_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+        )
+
+    return _calculate_structural_jaccard_group_list_similarity(
+        left_groups=left_groups,
+        right_groups=right_groups,
+    )
+
 
 ACTIVITY_SIMILARITY_WEIGHT = 0.5
 DIRECT_FOLLOW_SIMILARITY_WEIGHT = 0.3
 PARALLEL_SIMILARITY_WEIGHT = 0.2
 
 
-def _calculate_group_list_similarity(
+def _calculate_structural_jaccard_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
 ) -> float:
