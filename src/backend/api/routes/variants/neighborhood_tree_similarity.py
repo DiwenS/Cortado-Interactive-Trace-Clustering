@@ -45,7 +45,6 @@ DEPTH_DECAY = 0.5
 # For each left group, compare it to the best matching right group.
 # Then average over all left groups.
 USE_MAX_OVER_TARGET_CLUSTER = True
-
 ENABLE_PAIRWISE_SIMILARITY_CACHE = True
 
 _PAIRWISE_SIMILARITY_CACHE: Dict[Tuple[int, int], float] = {}
@@ -130,6 +129,7 @@ def calculate_neighborhood_tree_group_list_similarity(
     right_groups: List[Group],
     prefilter_similarity_fn: Optional[Callable[[List[Group], List[Group]], float]] = None,
     top_k_prefilter: Optional[int] = None,
+    use_max_over_right_groups: bool = USE_MAX_OVER_TARGET_CLUSTER,
 ) -> float:
     """
     Compare a moving component with a candidate cluster.
@@ -140,6 +140,11 @@ def calculate_neighborhood_tree_group_list_similarity(
     If prefilter_similarity_fn and top_k_prefilter are provided, the function
     first selects the top-k right groups using the cheap prefilter similarity
     and only computes GED against these candidates.
+
+    use_max_over_right_groups controls how multiple GED scores against the
+    right-side candidate groups are aggregated:
+    - True: use max similarity
+    - False: use average similarity
 
     For GED, we should not merge a whole cluster into one artificial graph.
     Instead, we compare variant graph vs. variant graph and aggregate:
@@ -172,11 +177,11 @@ def calculate_neighborhood_tree_group_list_similarity(
 
         if not similarities:
             best_scores.append(0.0)
-        elif USE_MAX_OVER_TARGET_CLUSTER:
+        elif use_max_over_right_groups:
             best_scores.append(max(similarities))
         else:
             best_scores.append(sum(similarities) / len(similarities))
-            
+
     return sum(best_scores) / len(best_scores)
 
 

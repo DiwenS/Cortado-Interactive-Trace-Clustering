@@ -46,10 +46,16 @@ USE_NEIGHBORHOOD_TREE_GED_SIMILARITY = True
 USE_JACCARD_TOP_K_PREFILTER_FOR_GED = True
 TOP_K_PREFILTER = 3
 
+# GED aggregation settings for the two repair decisions.
+# True = max GED similarity over candidate right groups.
+# False = average GED similarity over candidate right groups.
+USE_MAX_GED_FOR_TIE_BREAK = False
+USE_MAX_GED_FOR_TARGET_SELECTION = True
+
 # Temporary evaluation switches.
 # Keep them False for normal use.
 DEBUG_SIMILARITY = False
-COMPARE_JACCARD_AND_GED = True
+COMPARE_JACCARD_AND_GED = False
 
 
 class ConstraintError(ValueError):
@@ -467,6 +473,7 @@ def _calculate_component_similarity_to_remaining_cluster(
     return _calculate_group_list_similarity(
         left_groups=component_groups,
         right_groups=remaining_groups,
+        use_max_over_right_groups=USE_MAX_GED_FOR_TIE_BREAK,
     )
 
 
@@ -513,6 +520,7 @@ def _find_best_legal_target_cluster(
         similarity = _calculate_group_list_similarity(
             left_groups=moving_groups,
             right_groups=candidate_cluster,
+            use_max_over_right_groups=USE_MAX_GED_FOR_TARGET_SELECTION,
         )
 
         if DEBUG_SIMILARITY:
@@ -557,6 +565,7 @@ def _is_legal_target_cluster(
 def _calculate_ged_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
+    use_max_over_right_groups: bool,
 ) -> float:
     if USE_JACCARD_TOP_K_PREFILTER_FOR_GED:
         return calculate_neighborhood_tree_group_list_similarity(
@@ -564,17 +573,19 @@ def _calculate_ged_group_list_similarity(
             right_groups=right_groups,
             prefilter_similarity_fn=_calculate_structural_jaccard_group_list_similarity,
             top_k_prefilter=TOP_K_PREFILTER,
+            use_max_over_right_groups=use_max_over_right_groups,
         )
 
     return calculate_neighborhood_tree_group_list_similarity(
         left_groups=left_groups,
         right_groups=right_groups,
+        use_max_over_right_groups=use_max_over_right_groups,
     )
-
 
 def _calculate_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
+    use_max_over_right_groups: bool,
 ) -> float:
     """
     Dispatch similarity calculation.
@@ -597,6 +608,7 @@ def _calculate_group_list_similarity(
         ged_similarity = _calculate_ged_group_list_similarity(
             left_groups=left_groups,
             right_groups=right_groups,
+            use_max_over_right_groups=use_max_over_right_groups,
         )
         ged_runtime_ms = (time.perf_counter() - ged_start) * 1000
 
@@ -607,6 +619,7 @@ def _calculate_group_list_similarity(
                 "[similarity-comparison] "
                 f"left_size={len(left_groups)} "
                 f"right_size={len(right_groups)} "
+                f"aggregation={'max' if use_max_over_right_groups else 'avg'} "
                 f"jaccard={jaccard_similarity:.4f} "
                 f"jaccard_ms={jaccard_runtime_ms:.2f} "
                 f"ged={ged_similarity:.4f} "
@@ -628,6 +641,7 @@ def _calculate_group_list_similarity(
         return _calculate_ged_group_list_similarity(
             left_groups=left_groups,
             right_groups=right_groups,
+            use_max_over_right_groups=use_max_over_right_groups,
         )
 
     if DEBUG_SIMILARITY:
