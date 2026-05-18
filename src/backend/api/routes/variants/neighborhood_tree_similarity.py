@@ -8,6 +8,9 @@ Bause, Permann & Kriege (2024):
 Important:
 - This is not exact GED.
 - It is an approximate, neighborhood-tree-based graph similarity.
+- It is adapted to Cortado concurrency variants.
+- It uses compressed k-redundant neighborhood trees, canonical tree keys,
+  subtree-level SDTED caching, and pairwise GED similarity caching.
 - It is intended for constrained clustering post-processing only.
 - The public entry point is:
   calculate_neighborhood_tree_group_list_similarity(...)
@@ -41,6 +44,10 @@ TREE_EDGE_RELABEL_COST = 0.5
 # Smaller values reduce the influence of deeper neighborhood levels.
 DEPTH_DECAY = 0.5
 
+# Whether SDTED(left, right) and SDTED(right, left) should share cache entries.
+# This is valid because the current tree edit costs are symmetric.
+USE_SYMMETRIC_SDTED_CACHE_KEY = True
+
 # For group-list similarity:
 # For each left group, compare it to the best matching right group.
 # Then average over all left groups.
@@ -49,6 +56,18 @@ USE_MAX_OVER_TARGET_CLUSTER = True
 ENABLE_PAIRWISE_SIMILARITY_CACHE = True
 ENABLE_CANONICAL_TREE_ENCODING = True
 ENABLE_SUBTREE_SDTED_CACHE = True
+
+# Compressed k-redundant neighborhood trees.
+# This keeps the tree compact by merging repeated original graph vertices
+# that occur at the same depth during BFS expansion.
+USE_COMPRESSED_NEIGHBORHOOD_TREES = True
+
+# k = 0 corresponds to a compact shortest-path-like neighborhood tree.
+# Larger k allows repeated vertices in nearby deeper layers.
+NEIGHBORHOOD_TREE_REDUNDANCY_K = 0
+
+# Avoid immediately going back to the parent vertex, which reduces tottering.
+AVOID_IMMEDIATE_BACKTRACKING = True
 
 _PAIRWISE_SIMILARITY_CACHE: Dict[Tuple[int, int], float] = {}
 _PAIRWISE_CACHE_HITS = 0
@@ -503,8 +522,7 @@ def _normalize_children(children: Any) -> List[Any]:
 # ---------------------------------------------------------------------------
 # Neighborhood tree construction
 # ---------------------------------------------------------------------------
-
-def build_neighborhood_tree(
+def _build_simple_neighborhood_tree(
     graph: ProcessGraph,
     root: VertexId,
     height: int = NEIGHBORHOOD_TREE_HEIGHT,
@@ -523,6 +541,148 @@ def build_neighborhood_tree(
         remaining_height=height,
         visited=frozenset({root}),
         incoming_edge_label=None,
+    )
+
+
+def build_neighborhood_tree(
+    graph: ProcessGraph,
+    root: VertexId,
+    height: int = NEIGHBORHOOD_TREE_HEIGHT,
+) -> NeighborhoodTree:
+    """
+    Build a neighborhood tree for one graph vertex.
+
+    By default, this uses a compressed k-redundant construction inspired by
+    the paper. The old path-pruning version is kept as a fallback.
+    """
+
+    if USE_COMPRESSED_NEIGHBORHOOD_TREES:
+        return _build_compressed_neighborhood_tree(
+            graph=graph,
+            root=root,
+            height=height,
+            redundancy_k=NEIGHBORHOOD_TREE_REDUNDANCY_K,
+        )
+
+    return _build_simple_neighborhood_tree(
+        graph=graph,
+        root=root,
+        height=height,
+    )
+
+
+def _get_neighbor_edges(
+    graph: ProcessGraph,
+    vertex_id: VertexId,
+) -> List[Tuple[VertexId, str]]:
+    """
+    Return traversable neighbor edges for one process graph vertex.
+
+    ProcessGraph stores sequence and parallel traversal information in
+    graph.adjacency:
+    - sequence_out
+    - sequence_in
+    - parallel
+    """
+
+    return graph.adjacency.get(vertex_id, [])
+
+
+def _build_compressed_neighborhood_tree(
+    graph: ProcessGraph,
+    root: VertexId,
+    height: int,
+    redundancy_k: int,
+) -> NeighborhoodTree:
+    """
+    Build a compressed k-redundant neighborhood tree.
+
+    This is a practical Cortado-specific approximation of the compressed
+    neighborhood tree idea from the paper.
+
+    Compared to the simple version, this version:
+    - expands the neighborhood with bounded height;
+    - avoids immediate backtracking;
+    - limits repeated occurrences of the same original graph vertex by k;
+    - compresses duplicate child subtrees using canonical keys.
+    """
+
+    first_depth_by_vertex: Dict[VertexId, int] = {root: 0}
+
+    return _build_compressed_neighborhood_tree_recursive(
+        graph=graph,
+        current=root,
+        remaining_height=height,
+        current_depth=0,
+        parent=None,
+        incoming_edge_label=None,
+        first_depth_by_vertex=first_depth_by_vertex,
+        redundancy_k=redundancy_k,
+    )
+
+
+def _build_compressed_neighborhood_tree_recursive(
+    graph: ProcessGraph,
+    current: VertexId,
+    remaining_height: int,
+    current_depth: int,
+    parent: Optional[VertexId],
+    incoming_edge_label: Optional[str],
+    first_depth_by_vertex: Dict[VertexId, int],
+    redundancy_k: int,
+) -> NeighborhoodTree:
+    if remaining_height == 0:
+        return NeighborhoodTree(
+            label=graph.labels[current],
+            incoming_edge_label=incoming_edge_label,
+            children=(),
+        )
+
+    children_by_key: Dict[Tuple, NeighborhoodTree] = {}
+
+    for neighbor, edge_label in _get_neighbor_edges(graph, current):
+        if (
+            AVOID_IMMEDIATE_BACKTRACKING
+            and parent is not None
+            and neighbor == parent
+        ):
+            continue
+
+        next_depth = current_depth + 1
+
+        if neighbor not in first_depth_by_vertex:
+            first_depth_by_vertex[neighbor] = next_depth
+
+        # k-redundancy rule:
+        # Allow repeated vertices only if they occur within k levels after
+        # their first discovery depth.
+        if first_depth_by_vertex[neighbor] + redundancy_k < next_depth:
+            continue
+
+        child = _build_compressed_neighborhood_tree_recursive(
+            graph=graph,
+            current=neighbor,
+            remaining_height=remaining_height - 1,
+            current_depth=next_depth,
+            parent=current,
+            incoming_edge_label=edge_label,
+            first_depth_by_vertex=dict(first_depth_by_vertex),
+            redundancy_k=redundancy_k,
+        )
+
+        # Compress duplicate children. The incoming edge label is part of the
+        # canonical key, so sequence/parallel semantics are preserved.
+        child_key = _tree_key(child)
+        children_by_key[child_key] = child
+
+    children = tuple(
+        sorted(children_by_key.values(), key=_tree_sort_key)
+    )
+
+    return NeighborhoodTree(
+        label=graph.labels[current],
+        incoming_edge_label=incoming_edge_label,
+        children=children,
     )
 
 
@@ -601,11 +761,29 @@ def sdted(left_tree: NeighborhoodTree, right_tree: NeighborhoodTree) -> float:
     right_key = _tree_key(right_tree)
 
     if ENABLE_SUBTREE_SDTED_CACHE:
-        return _sdted_cached(left_key, right_key)
+        cache_key = _sdted_cache_key(left_key, right_key)
+        return _sdted_cached(cache_key[0], cache_key[1])
 
     left_tree_from_key = _tree_from_key(left_key)
     right_tree_from_key = _tree_from_key(right_key)
     return _sdted_uncached(left_tree_from_key, right_tree_from_key)
+
+
+def _sdted_cache_key(left_key: Tuple, right_key: Tuple) -> Tuple[Tuple, Tuple]:
+    """
+    Normalize SDTED cache keys.
+
+    Since the current SDTED cost model is symmetric, we can reuse cached
+    results for both SDTED(A, B) and SDTED(B, A).
+    """
+
+    if not USE_SYMMETRIC_SDTED_CACHE_KEY:
+        return left_key, right_key
+
+    if repr(left_key) <= repr(right_key):
+        return left_key, right_key
+
+    return right_key, left_key
 
 
 @lru_cache(maxsize=50000)
@@ -673,33 +851,63 @@ def _minimum_child_assignment_cost(
     return _solve_min_assignment(cost_matrix)
 
 
+def _depth_weight(depth: int) -> float:
+    """
+    Weight applied to tree edit costs at a given depth.
+
+    This follows the paper idea that differences further away from the root
+    should have less influence on the vertex assignment cost.
+    """
+
+    return DEPTH_DECAY ** depth
+
+
+def _node_relabel_cost(left_label: str, right_label: str) -> float:
+    if left_label == right_label:
+        return 0.0
+
+    return TREE_NODE_RELABEL_COST
+
+
+def _edge_relabel_cost(
+    left_edge_label: Optional[str],
+    right_edge_label: Optional[str],
+) -> float:
+    if left_edge_label == right_edge_label:
+        return 0.0
+
+    return TREE_EDGE_RELABEL_COST
+
+
 def _tree_root_relabel_cost(
     left_tree: NeighborhoodTree,
     right_tree: NeighborhoodTree,
     depth: int,
 ) -> float:
-    weight = DEPTH_DECAY ** depth
+    cost = (
+        _node_relabel_cost(left_tree.label, right_tree.label)
+        + _edge_relabel_cost(
+            left_tree.incoming_edge_label,
+            right_tree.incoming_edge_label,
+        )
+    )
 
-    cost = 0.0
-
-    if left_tree.label != right_tree.label:
-        cost += TREE_NODE_RELABEL_COST
-
-    if left_tree.incoming_edge_label != right_tree.incoming_edge_label:
-        cost += TREE_EDGE_RELABEL_COST
-
-    return weight * cost
-
+    return _depth_weight(depth) * cost
 
 def _tree_insert_delete_cost(tree: NeighborhoodTree, depth: int) -> float:
-    weight = DEPTH_DECAY ** depth
-    cost = weight * TREE_NODE_INSERT_DELETE_COST
+    """
+    Cost for inserting or deleting a whole subtree.
+
+    The root of the subtree receives the depth-weighted node insertion/deletion
+    cost. All descendants are included recursively with increased depth.
+    """
+
+    cost = _depth_weight(depth) * TREE_NODE_INSERT_DELETE_COST
 
     for child in tree.children:
         cost += _tree_insert_delete_cost(child, depth + 1)
 
     return cost
-
 
 def _tree_key(tree: NeighborhoodTree) -> Tuple:
     if ENABLE_CANONICAL_TREE_ENCODING:

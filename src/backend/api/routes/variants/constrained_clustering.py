@@ -9,9 +9,6 @@ Supported constraints:
 - must-link: variants in a pair must be placed in the same cluster.
 - cannot-link: variants in a pair must not remain in the same cluster.
 
-The implementation keeps the original input and output format:
-List[List[Group]]
-
 Post-processing strategy:
 1. Must-link constraints merge the clusters that contain linked variants.
 2. Cannot-link conflicts are repaired by moving one conflicting variant
@@ -22,10 +19,12 @@ Post-processing strategy:
    singleton cluster.
 5. A repair iteration limit prevents non-termination in complex cases.
 
-The similarity used for reassignment is a lightweight structural heuristic.
-It combines activity-label counts, direct-follow relations, and parallel
-relations. It is only used for post-processing and does not replace Cortado's
-original distance measure.
+Similarity strategy:
+- Structural Jaccard is used as a lightweight top-k prefilter.
+- A neighborhood-tree-based approximate GED similarity is then used for
+  reranking the selected candidates.
+- Tie-breaking uses average GED similarity to the remaining source cluster.
+- Target-cluster selection uses max GED similarity over the candidate cluster.
 """
 
 from collections import Counter
@@ -54,8 +53,8 @@ USE_MAX_GED_FOR_TARGET_SELECTION = True
 
 # Temporary evaluation switches.
 # Keep them False for normal use.
-DEBUG_SIMILARITY = True
-COMPARE_JACCARD_AND_GED = True
+DEBUG_SIMILARITY = False
+COMPARE_JACCARD_AND_GED = False
 
 
 class ConstraintError(ValueError):
@@ -626,7 +625,7 @@ def _calculate_group_list_similarity(
                 f"ged_ms={ged_runtime_ms:.2f} "
                 f"cache_size={cache_stats['size']} "
                 f"cache_hits={cache_stats['hits']} "
-                f"cache_misses={cache_stats['misses']}"
+                f"cache_misses={cache_stats['misses']} "
                 f"sdted_cache_size={cache_stats['sdted_cache_size']} "
                 f"sdted_cache_hits={cache_stats['sdted_cache_hits']} "
                 f"sdted_cache_misses={cache_stats['sdted_cache_misses']}"
