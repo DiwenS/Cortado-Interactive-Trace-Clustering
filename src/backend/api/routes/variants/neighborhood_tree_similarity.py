@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Any, Dict, FrozenSet, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
 
@@ -125,16 +125,21 @@ class BuildResult:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
-
 def calculate_neighborhood_tree_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
+    prefilter_similarity_fn: Optional[Callable[[List[Group], List[Group]], float]] = None,
+    top_k_prefilter: Optional[int] = None,
 ) -> float:
     """
     Compare a moving component with a candidate cluster.
 
     This function keeps the same interface as the current Jaccard-based
     group-list similarity.
+
+    If prefilter_similarity_fn and top_k_prefilter are provided, the function
+    first selects the top-k right groups using the cheap prefilter similarity
+    and only computes GED against these candidates.
 
     For GED, we should not merge a whole cluster into one artificial graph.
     Instead, we compare variant graph vs. variant graph and aggregate:
@@ -153,17 +158,67 @@ def calculate_neighborhood_tree_group_list_similarity(
     best_scores: List[float] = []
 
     for left_group in left_groups:
+        candidate_right_groups = _select_top_k_prefilter_candidates(
+            left_group=left_group,
+            right_groups=right_groups,
+            prefilter_similarity_fn=prefilter_similarity_fn,
+            top_k_prefilter=top_k_prefilter,
+        )
+
         similarities = [
             _calculate_cached_neighborhood_tree_pair_similarity(left_group, right_group)
-            for right_group in right_groups       
+            for right_group in candidate_right_groups
         ]
-        
-        if USE_MAX_OVER_TARGET_CLUSTER:
+
+        if not similarities:
+            best_scores.append(0.0)
+        elif USE_MAX_OVER_TARGET_CLUSTER:
             best_scores.append(max(similarities))
         else:
             best_scores.append(sum(similarities) / len(similarities))
-
+            
     return sum(best_scores) / len(best_scores)
+
+
+def _select_top_k_prefilter_candidates(
+    left_group: Group,
+    right_groups: List[Group],
+    prefilter_similarity_fn: Optional[Callable[[List[Group], List[Group]], float]],
+    top_k_prefilter: Optional[int],
+) -> List[Group]:
+    """
+    Select the top-k most promising right groups using a cheap prefilter
+    similarity, e.g. Structural Jaccard.
+
+    If no prefilter is configured, all right groups are returned.
+    """
+
+    if (
+        prefilter_similarity_fn is None
+        or top_k_prefilter is None
+        or top_k_prefilter <= 0
+        or len(right_groups) <= top_k_prefilter
+    ):
+        return right_groups
+
+    scored_candidates: List[Tuple[float, int, Group]] = []
+
+    for index, right_group in enumerate(right_groups):
+        similarity = prefilter_similarity_fn(
+            [left_group],
+            [right_group],
+        )
+        scored_candidates.append((similarity, index, right_group))
+
+    scored_candidates.sort(
+        key=lambda item: (item[0], -item[1]),
+        reverse=True,
+    )
+
+    return [
+        right_group
+        for _, _, right_group in scored_candidates[:top_k_prefilter]
+    ]
 
 
 def clear_pairwise_similarity_cache() -> None:

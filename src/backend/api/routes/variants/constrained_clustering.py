@@ -42,9 +42,13 @@ from api.routes.variants.neighborhood_tree_similarity import (
 ConstraintPair = Tuple[int, int]
 USE_NEIGHBORHOOD_TREE_GED_SIMILARITY = True
 
+# Use Structural Jaccard as a cheap prefilter before GED.
+USE_JACCARD_TOP_K_PREFILTER_FOR_GED = True
+TOP_K_PREFILTER = 3
+
 # Temporary evaluation switches.
 # Keep them False for normal use.
-DEBUG_SIMILARITY = True
+DEBUG_SIMILARITY = False
 COMPARE_JACCARD_AND_GED = True
 
 
@@ -550,6 +554,24 @@ def _is_legal_target_cluster(
     return True
 
 
+def _calculate_ged_group_list_similarity(
+    left_groups: List[Group],
+    right_groups: List[Group],
+) -> float:
+    if USE_JACCARD_TOP_K_PREFILTER_FOR_GED:
+        return calculate_neighborhood_tree_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+            prefilter_similarity_fn=_calculate_structural_jaccard_group_list_similarity,
+            top_k_prefilter=TOP_K_PREFILTER,
+        )
+
+    return calculate_neighborhood_tree_group_list_similarity(
+        left_groups=left_groups,
+        right_groups=right_groups,
+    )
+
+
 def _calculate_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
@@ -572,7 +594,7 @@ def _calculate_group_list_similarity(
         jaccard_runtime_ms = (time.perf_counter() - jaccard_start) * 1000
 
         ged_start = time.perf_counter()
-        ged_similarity = calculate_neighborhood_tree_group_list_similarity(
+        ged_similarity = _calculate_ged_group_list_similarity(
             left_groups=left_groups,
             right_groups=right_groups,
         )
@@ -593,7 +615,7 @@ def _calculate_group_list_similarity(
                 f"cache_hits={cache_stats['hits']} "
                 f"cache_misses={cache_stats['misses']}"
             )
-            
+
         if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
             return ged_similarity
 
@@ -603,7 +625,7 @@ def _calculate_group_list_similarity(
         if DEBUG_SIMILARITY:
             print("[similarity] using GED-based similarity")
 
-        return calculate_neighborhood_tree_group_list_similarity(
+        return _calculate_ged_group_list_similarity(
             left_groups=left_groups,
             right_groups=right_groups,
         )
