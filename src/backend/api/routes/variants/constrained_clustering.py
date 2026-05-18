@@ -54,8 +54,8 @@ USE_MAX_GED_FOR_TARGET_SELECTION = True
 
 # Temporary evaluation switches.
 # Keep them False for normal use.
-DEBUG_SIMILARITY = False
-COMPARE_JACCARD_AND_GED = False
+DEBUG_SIMILARITY = True
+COMPARE_JACCARD_AND_GED = True
 
 
 class ConstraintError(ValueError):
@@ -627,6 +627,9 @@ def _calculate_group_list_similarity(
                 f"cache_size={cache_stats['size']} "
                 f"cache_hits={cache_stats['hits']} "
                 f"cache_misses={cache_stats['misses']}"
+                f"sdted_cache_size={cache_stats['sdted_cache_size']} "
+                f"sdted_cache_hits={cache_stats['sdted_cache_hits']} "
+                f"sdted_cache_misses={cache_stats['sdted_cache_misses']}"
             )
 
         if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:

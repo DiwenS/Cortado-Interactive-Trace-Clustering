@@ -45,7 +45,10 @@ DEPTH_DECAY = 0.5
 # For each left group, compare it to the best matching right group.
 # Then average over all left groups.
 USE_MAX_OVER_TARGET_CLUSTER = True
+
 ENABLE_PAIRWISE_SIMILARITY_CACHE = True
+ENABLE_CANONICAL_TREE_ENCODING = True
+ENABLE_SUBTREE_SDTED_CACHE = True
 
 _PAIRWISE_SIMILARITY_CACHE: Dict[Tuple[int, int], float] = {}
 _PAIRWISE_CACHE_HITS = 0
@@ -240,13 +243,19 @@ def clear_pairwise_similarity_cache() -> None:
     _PAIRWISE_SIMILARITY_CACHE.clear()
     _PAIRWISE_CACHE_HITS = 0
     _PAIRWISE_CACHE_MISSES = 0
+    _sdted_cached.cache_clear()
 
 
 def get_pairwise_similarity_cache_stats() -> Dict[str, int]:
+    sdted_cache_info = _sdted_cached.cache_info()
+
     return {
         "size": len(_PAIRWISE_SIMILARITY_CACHE),
         "hits": _PAIRWISE_CACHE_HITS,
         "misses": _PAIRWISE_CACHE_MISSES,
+        "sdted_cache_hits": sdted_cache_info.hits,
+        "sdted_cache_misses": sdted_cache_info.misses,
+        "sdted_cache_size": sdted_cache_info.currsize,
     }
 
 
@@ -564,19 +573,49 @@ def _tree_sort_key(tree: NeighborhoodTree) -> Tuple:
     )
 
 
+def _canonical_tree_key(tree: NeighborhoodTree) -> Tuple:
+    """
+    Return a canonical tuple representation of a neighborhood tree.
+
+    The key is independent of the original child order. This makes SDTED
+    caching more stable and closer to the canonical tree representation idea
+    used in compressed neighborhood-tree implementations.
+    """
+
+    child_keys = tuple(
+        sorted(_canonical_tree_key(child) for child in tree.children)
+    )
+
+    return (
+        tree.label,
+        tree.incoming_edge_label or "",
+        child_keys,
+    )
+
 # ---------------------------------------------------------------------------
 # SDTED for neighborhood trees
 # ---------------------------------------------------------------------------
 
 def sdted(left_tree: NeighborhoodTree, right_tree: NeighborhoodTree) -> float:
-    return _sdted_cached(_tree_key(left_tree), _tree_key(right_tree))
+    left_key = _tree_key(left_tree)
+    right_key = _tree_key(right_tree)
+
+    if ENABLE_SUBTREE_SDTED_CACHE:
+        return _sdted_cached(left_key, right_key)
+
+    left_tree_from_key = _tree_from_key(left_key)
+    right_tree_from_key = _tree_from_key(right_key)
+    return _sdted_uncached(left_tree_from_key, right_tree_from_key)
 
 
-@lru_cache(maxsize=20000)
+@lru_cache(maxsize=50000)
 def _sdted_cached(left_key: Tuple, right_key: Tuple) -> float:
     left_tree = _tree_from_key(left_key)
     right_tree = _tree_from_key(right_key)
+    return _sdted_uncached(left_tree, right_tree)
 
+
+def _sdted_uncached(left_tree: NeighborhoodTree, right_tree: NeighborhoodTree) -> float:
     root_cost = _tree_root_relabel_cost(left_tree, right_tree, depth=0)
 
     left_children = list(left_tree.children)
@@ -663,9 +702,12 @@ def _tree_insert_delete_cost(tree: NeighborhoodTree, depth: int) -> float:
 
 
 def _tree_key(tree: NeighborhoodTree) -> Tuple:
+    if ENABLE_CANONICAL_TREE_ENCODING:
+        return _canonical_tree_key(tree)
+
     return (
         tree.label,
-        tree.incoming_edge_label,
+        tree.incoming_edge_label or "",
         tuple(_tree_key(child) for child in tree.children),
     )
 
