@@ -9,9 +9,6 @@ Supported constraints:
 - must-link: variants in a pair must be placed in the same cluster.
 - cannot-link: variants in a pair must not remain in the same cluster.
 
-The implementation keeps the original input and output format:
-List[List[Group]]
-
 Post-processing strategy:
 1. Must-link constraints merge the clusters that contain linked variants.
 2. Cannot-link conflicts are repaired by moving one conflicting variant
@@ -22,20 +19,42 @@ Post-processing strategy:
    singleton cluster.
 5. A repair iteration limit prevents non-termination in complex cases.
 
-The similarity used for reassignment is a lightweight structural heuristic.
-It combines activity-label counts, direct-follow relations, and parallel
-relations. It is only used for post-processing and does not replace Cortado's
-original distance measure.
+Similarity strategy:
+- Structural Jaccard is used as a lightweight top-k prefilter.
+- A neighborhood-tree-based approximate GED similarity is then used for
+  reranking the selected candidates.
+- Tie-breaking uses average GED similarity to the remaining source cluster.
+- Target-cluster selection uses max GED similarity over the candidate cluster.
 """
 
 from collections import Counter
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from cortado_core.utils.split_graph import Group
 from cache import cache_util
-
+from api.routes.variants.neighborhood_tree_similarity import (
+    calculate_neighborhood_tree_group_list_similarity,
+    get_pairwise_similarity_cache_stats,
+)
 
 ConstraintPair = Tuple[int, int]
+USE_NEIGHBORHOOD_TREE_GED_SIMILARITY = True
+
+# Use Structural Jaccard as a cheap prefilter before GED.
+USE_JACCARD_TOP_K_PREFILTER_FOR_GED = True
+TOP_K_PREFILTER = 3
+
+# GED aggregation settings for the two repair decisions.
+# True = max GED similarity over candidate right groups.
+# False = average GED similarity over candidate right groups.
+USE_MAX_GED_FOR_TIE_BREAK = False
+USE_MAX_GED_FOR_TARGET_SELECTION = True
+
+# Temporary evaluation switches.
+# Keep them False for normal use.
+DEBUG_SIMILARITY = False
+COMPARE_JACCARD_AND_GED = False
 
 
 class ConstraintError(ValueError):
@@ -262,7 +281,8 @@ def _repair_cannot_link_conflicts(
 
     if not cannot_link:
         return clusters
-
+    
+    repair_start_time = time.perf_counter()
 
     repaired_clusters = [list(cluster) for cluster in clusters]
 
@@ -327,7 +347,18 @@ def _repair_cannot_link_conflicts(
             changed = True
             break
 
-    return [cluster for cluster in repaired_clusters if len(cluster) > 0]
+    result_clusters = [cluster for cluster in repaired_clusters if len(cluster) > 0]
+
+    if DEBUG_SIMILARITY:
+        repair_runtime_ms = (time.perf_counter() - repair_start_time) * 1000
+        print(
+            "[cannot-link-repair-runtime] "
+            f"cannot_link_count={len(cannot_link)} "
+            f"result_cluster_count={len(result_clusters)} "
+            f"runtime_ms={repair_runtime_ms:.2f}"
+        )
+
+    return result_clusters
 
 
 def _get_all_bids_from_clusters(clusters: List[List[Group]]) -> Set[int]:
@@ -400,6 +431,15 @@ def _choose_moving_component(
         bid_to_group=bid_to_group,
     )
 
+    if DEBUG_SIMILARITY:
+        print(
+            "[moving-component-tiebreak] "
+            f"left_component={sorted(left_component)} "
+            f"left_similarity={left_similarity:.4f} "
+            f"right_component={sorted(right_component)} "
+            f"right_similarity={right_similarity:.4f}"
+        )
+
     if left_similarity < right_similarity:
         return left_component
 
@@ -432,6 +472,7 @@ def _calculate_component_similarity_to_remaining_cluster(
     return _calculate_group_list_similarity(
         left_groups=component_groups,
         right_groups=remaining_groups,
+        use_max_over_right_groups=USE_MAX_GED_FOR_TIE_BREAK,
     )
 
 
@@ -478,12 +519,30 @@ def _find_best_legal_target_cluster(
         similarity = _calculate_group_list_similarity(
             left_groups=moving_groups,
             right_groups=candidate_cluster,
+            use_max_over_right_groups=USE_MAX_GED_FOR_TARGET_SELECTION,
         )
+
+        if DEBUG_SIMILARITY:
+            print(
+                "[target-selection] "
+                f"moving_bids={sorted(moving_bids)} "
+                f"candidate_cluster_index={candidate_cluster_index} "
+                f"candidate_cluster_size={len(candidate_cluster)} "
+                f"similarity={similarity:.4f}"
+            )
 
         if similarity > best_similarity:
             best_similarity = similarity
             best_cluster_index = candidate_cluster_index
 
+    if DEBUG_SIMILARITY:
+        print(
+            "[target-selection-result] "
+            f"moving_bids={sorted(moving_bids)} "
+            f"chosen_cluster_index={best_cluster_index} "
+            f"best_similarity={best_similarity:.4f}"
+    )
+        
     return best_cluster_index
 
 
@@ -502,13 +561,106 @@ def _is_legal_target_cluster(
     return True
 
 
+def _calculate_ged_group_list_similarity(
+    left_groups: List[Group],
+    right_groups: List[Group],
+    use_max_over_right_groups: bool,
+) -> float:
+    if USE_JACCARD_TOP_K_PREFILTER_FOR_GED:
+        return calculate_neighborhood_tree_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+            prefilter_similarity_fn=_calculate_structural_jaccard_group_list_similarity,
+            top_k_prefilter=TOP_K_PREFILTER,
+            use_max_over_right_groups=use_max_over_right_groups,
+        )
+
+    return calculate_neighborhood_tree_group_list_similarity(
+        left_groups=left_groups,
+        right_groups=right_groups,
+        use_max_over_right_groups=use_max_over_right_groups,
+    )
+
+def _calculate_group_list_similarity(
+    left_groups: List[Group],
+    right_groups: List[Group],
+    use_max_over_right_groups: bool,
+) -> float:
+    """
+    Dispatch similarity calculation.
+
+    In evaluation mode, compute both Structural Jaccard and GED-based
+    similarity so that we can compare score differences and runtime.
+
+    In normal mode, return only the selected similarity method.
+    """
+
+    if COMPARE_JACCARD_AND_GED:
+        jaccard_start = time.perf_counter()
+        jaccard_similarity = _calculate_structural_jaccard_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+        )
+        jaccard_runtime_ms = (time.perf_counter() - jaccard_start) * 1000
+
+        ged_start = time.perf_counter()
+        ged_similarity = _calculate_ged_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+            use_max_over_right_groups=use_max_over_right_groups,
+        )
+        ged_runtime_ms = (time.perf_counter() - ged_start) * 1000
+
+        if DEBUG_SIMILARITY:
+            cache_stats = get_pairwise_similarity_cache_stats()
+
+            print(
+                "[similarity-comparison] "
+                f"left_size={len(left_groups)} "
+                f"right_size={len(right_groups)} "
+                f"aggregation={'max' if use_max_over_right_groups else 'avg'} "
+                f"jaccard={jaccard_similarity:.4f} "
+                f"jaccard_ms={jaccard_runtime_ms:.2f} "
+                f"ged={ged_similarity:.4f} "
+                f"ged_ms={ged_runtime_ms:.2f} "
+                f"cache_size={cache_stats['size']} "
+                f"cache_hits={cache_stats['hits']} "
+                f"cache_misses={cache_stats['misses']} "
+                f"sdted_cache_size={cache_stats['sdted_cache_size']} "
+                f"sdted_cache_hits={cache_stats['sdted_cache_hits']} "
+                f"sdted_cache_misses={cache_stats['sdted_cache_misses']}"
+            )
+
+        if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
+            return ged_similarity
+
+        return jaccard_similarity
+
+    if USE_NEIGHBORHOOD_TREE_GED_SIMILARITY:
+        if DEBUG_SIMILARITY:
+            print("[similarity] using GED-based similarity")
+
+        return _calculate_ged_group_list_similarity(
+            left_groups=left_groups,
+            right_groups=right_groups,
+            use_max_over_right_groups=use_max_over_right_groups,
+        )
+
+    if DEBUG_SIMILARITY:
+        print("[similarity] using Structural Jaccard similarity")
+
+    return _calculate_structural_jaccard_group_list_similarity(
+        left_groups=left_groups,
+        right_groups=right_groups,
+    )
+
 
 ACTIVITY_SIMILARITY_WEIGHT = 0.5
 DIRECT_FOLLOW_SIMILARITY_WEIGHT = 0.3
 PARALLEL_SIMILARITY_WEIGHT = 0.2
 
 
-def _calculate_group_list_similarity(
+def _calculate_structural_jaccard_group_list_similarity(
     left_groups: List[Group],
     right_groups: List[Group],
 ) -> float:

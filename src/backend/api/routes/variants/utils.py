@@ -74,7 +74,7 @@ def map_clusters(clusters):
                 group
             )  # get the cached version
 
-            print(cache.parameters)
+            #print(cache.parameters)
             # create object that structure that can be handled by the frontend
             variant, _ = create_variant_object(
                 cache.parameters["cur_time_granularity"],
