@@ -89,6 +89,7 @@ import { IVariant } from 'src/app/objects/Variants/variant_interface';
 import { LoopCollapsedVariant } from 'src/app/objects/Variants/loop_collapsed_variant';
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap';
 import { ClusteringSettingsDialogComponent } from './clustering-settings-dialog/clustering-settings-dialog.component';
+import { ConstraintService } from 'src/app/services/constraintService/constraint.service';
 import _ from 'lodash';
 import { InfixType } from 'src/app/objects/Variants/infix_selection';
 import { DocumentationService } from '../documentation/documentation.service';
@@ -135,7 +136,8 @@ export class VariantExplorerComponent
     private toastService: ToastService,
     private modalService: NgbModal,
     private changeDetectorRef: ChangeDetectorRef,
-    private documentationService: DocumentationService
+    private documentationService: DocumentationService,
+    public constraintService: ConstraintService
   ) {
     super(elRef.nativeElement, renderer);
     this.explorerElement = elRef;
@@ -1199,6 +1201,24 @@ export class VariantExplorerComponent
     );
 
     clusteringModel.componentInstance.numberOfVariants = this.variants.length;
+  }
+
+  addMustLink(): void {
+    const selected = this.getSelectedVariants();
+    if (selected.length !== 2) return;
+    const error = this.constraintService.addMustLink(selected[0].bid, selected[1].bid);
+    if (error) {
+      this.toastService.showWarningToast('Constraint conflict', error, 'bi-exclamation-triangle');
+    }
+  }
+
+  addCannotLink(): void {
+    const selected = this.getSelectedVariants();
+    if (selected.length !== 2) return;
+    const error = this.constraintService.addCannotLink(selected[0].bid, selected[1].bid);
+    if (error) {
+      this.toastService.showWarningToast('Constraint conflict', error, 'bi-exclamation-triangle');
+    }
   }
 
   handleClusterSort(sortEvent, clusterId) {

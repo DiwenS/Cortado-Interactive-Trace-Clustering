@@ -467,7 +467,77 @@
     </div>
 
     <div class="vr"></div>
+
+    <button
+      class="button"
+      ngbTooltip="Mark 2 selected variants as must-link (force same cluster)"
+      triggers="hover"
+      container="body"
+      [disabled]="getSelectedVariants().length !== 2"
+      (click)="addMustLink()"
+    >
+      <i class="bi bi-link-45deg btn-icon text-success"></i>
+      <div @collapseText class="button-text px-1" *ngIf="!collapse">must-link</div>
+    </button>
+
+    <button
+      class="button"
+      ngbTooltip="Mark 2 selected variants as cannot-link (force different cluster)"
+      triggers="hover"
+      container="body"
+      [disabled]="getSelectedVariants().length !== 2"
+      (click)="addCannotLink()"
+    >
+      <i class="bi bi-scissors btn-icon text-danger"></i>
+      <div @collapseText class="button-text px-1" *ngIf="!collapse">cannot-link</div>
+    </button>
+
+    <div class="vr"></div>
   </div>
+
+  <div
+    *ngIf="constraintService.mustLink.length > 0 || constraintService.cannotLink.length > 0"
+    class="d-flex flex-wrap align-items-center gap-1 px-2 py-1 bg-dark border-top border-secondary"
+    style="min-height: 32px;"
+  >
+    <small class="text-secondary me-1">Constraints:</small>
+
+    <span
+      *ngFor="let pair of constraintService.mustLink"
+      class="badge bg-success d-inline-flex align-items-center gap-1"
+    >
+      <i class="bi bi-link-45deg"></i>
+      #{{ pair[0] }} – #{{ pair[1] }}
+      <button
+        type="button"
+        class="btn-close btn-close-white ms-1"
+        style="font-size: 0.55em"
+        (click)="constraintService.removeMustLink(pair[0], pair[1])"
+      ></button>
+    </span>
+
+    <span
+      *ngFor="let pair of constraintService.cannotLink"
+      class="badge bg-danger d-inline-flex align-items-center gap-1"
+    >
+      <i class="bi bi-scissors"></i>
+      #{{ pair[0] }} – #{{ pair[1] }}
+      <button
+        type="button"
+        class="btn-close btn-close-white ms-1"
+        style="font-size: 0.55em"
+        (click)="constraintService.removeCannotLink(pair[0], pair[1])"
+      ></button>
+    </span>
+
+    <button
+      class="btn btn-sm btn-outline-secondary ms-auto"
+      (click)="constraintService.clearAll()"
+    >
+      Clear all
+    </button>
+  </div>
+
   <div class="d-flex flex-row">
     <div
       class="variant-query-button flex-row px-2"

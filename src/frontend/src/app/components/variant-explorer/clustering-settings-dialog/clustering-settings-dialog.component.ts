@@ -8,6 +8,7 @@ import { NgbActiveModal } from '@ng-bootstrap/ng-bootstrap';
 import { ClusteringAlgorithm } from 'src/app/objects/ClusteringAlgorithm';
 import { VariantService } from 'src/app/services/variantService/variant.service';
 import { DocumentationService } from '../../documentation/documentation.service';
+import { ConstraintService } from 'src/app/services/constraintService/constraint.service';
 
 @Component({
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -17,7 +18,7 @@ import { DocumentationService } from '../../documentation/documentation.service'
 })
 export class ClusteringSettingsDialogComponent implements OnInit {
   @Input()
-  numberOfVariants: number;
+  numberOfVariants!: number;
 
   selectedClusteringAlgorithm: ClusteringAlgorithm =
     ClusteringAlgorithm.AGGLOMERATIVE_EDIT_DISTANCE_CLUSTERING;
@@ -30,7 +31,8 @@ export class ClusteringSettingsDialogComponent implements OnInit {
   constructor(
     public modal: NgbActiveModal,
     private variantService: VariantService,
-    private documentationService: DocumentationService
+    private documentationService: DocumentationService,
+    public constraintService: ConstraintService
   ) {}
 
   ngOnInit(): void {
@@ -62,7 +64,7 @@ export class ClusteringSettingsDialogComponent implements OnInit {
   }
 
   onApply() {
-    let params = {};
+    const params: any = {};
 
     if (
       this.selectedClusteringAlgorithm ==
@@ -76,16 +78,23 @@ export class ClusteringSettingsDialogComponent implements OnInit {
       params['nClusters'] = this.nClusters;
     }
 
+    const mustLink = this.constraintService.mustLink;
+    const cannotLink = this.constraintService.cannotLink;
+
     this.variantService.clusteringConfig = {
       algorithm: this.selectedClusteringAlgorithm,
-      params: params,
+      params,
+      constraints:
+        mustLink.length > 0 || cannotLink.length > 0
+          ? { mustLink, cannotLink }
+          : undefined,
     };
 
     this.modal.close();
   }
 
   onReset() {
-    this.variantService.clusteringConfig = null;
+    this.variantService.clusteringConfig = null as any;
     this.modal.dismiss('reset');
   }
 
