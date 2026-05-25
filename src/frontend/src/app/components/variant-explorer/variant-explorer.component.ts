@@ -89,6 +89,7 @@ import { IVariant } from 'src/app/objects/Variants/variant_interface';
 import { LoopCollapsedVariant } from 'src/app/objects/Variants/loop_collapsed_variant';
 import { NgbModal } from '@ng-bootstrap/ng-bootstrap';
 import { ClusteringSettingsDialogComponent } from './clustering-settings-dialog/clustering-settings-dialog.component';
+import { ConstraintOverviewDialogComponent } from './constraint-overview-dialog/constraint-overview-dialog.component';
 import { ConstraintService } from 'src/app/services/constraintService/constraint.service';
 import _ from 'lodash';
 import { InfixType } from 'src/app/objects/Variants/infix_selection';
@@ -1203,6 +1204,15 @@ export class VariantExplorerComponent
     clusteringModel.componentInstance.numberOfVariants = this.variants.length;
   }
 
+  openConstraintOverview(): void {
+    const modal = this.modalService.open(ConstraintOverviewDialogComponent, {
+      size: 'lg',
+      centered: true,
+    });
+    modal.componentInstance.mustLink = this.constraintService.mustLink;
+    modal.componentInstance.cannotLink = this.constraintService.cannotLink;
+  }
+
   addMustLink(): void {
     const selected = this.getSelectedVariants();
     if (selected.length !== 2) return;
@@ -1219,6 +1229,32 @@ export class VariantExplorerComponent
     if (error) {
       this.toastService.showWarningToast('Constraint conflict', error, 'bi-exclamation-triangle');
     }
+  }
+
+  hasMustLink(bid: number): boolean {
+    return this.constraintService.mustLink.some(([a, b]) => a === bid || b === bid);
+  }
+
+  hasCannotLink(bid: number): boolean {
+    return this.constraintService.cannotLink.some(([a, b]) => a === bid || b === bid);
+  }
+
+  getMustLinkTooltip(bid: number): string {
+    const partners = this.constraintService.mustLink
+      .filter(([a, b]) => a === bid || b === bid)
+      .map(([a, b]) => (a === bid ? b : a))
+      .sort((x, y) => x - y)
+      .map(n => `#${n + 1}`);
+    return `must-link with: ${partners.join(', ')}`;
+  }
+
+  getCannotLinkTooltip(bid: number): string {
+    const partners = this.constraintService.cannotLink
+      .filter(([a, b]) => a === bid || b === bid)
+      .map(([a, b]) => (a === bid ? b : a))
+      .sort((x, y) => x - y)
+      .map(n => `#${n + 1}`);
+    return `cannot-link with: ${partners.join(', ')}`;
   }
 
   handleClusterSort(sortEvent, clusterId) {
