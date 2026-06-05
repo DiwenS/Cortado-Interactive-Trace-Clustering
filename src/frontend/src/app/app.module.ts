@@ -90,6 +90,7 @@ import { LpmExplorerComponent } from './components/lpm-explorer/lpm-explorer.com
 import { LpmExplorerRowComponent } from './components/lpm-explorer/lpm-explorer-row/lpm-explorer-row.component';
 import { LpmMetricsTabComponent } from './components/lpm-explorer/lpm-metrics-tab/lpm-metrics-tab.component';
 import { ClusteringSettingsDialogComponent } from './components/variant-explorer/clustering-settings-dialog/clustering-settings-dialog.component';
+import { ConstraintOverviewDialogComponent } from './components/variant-explorer/constraint-overview-dialog/constraint-overview-dialog.component';
 import { SearchComponent } from './components/variant-explorer/search/search.component';
 import { GroupByPipe } from './pipes/group-by.pipe';
 import { VariantSortPipe } from './pipes/variant-sort.pipe';
@@ -186,6 +187,7 @@ import { QueryLogicTreeComponent } from './components/query-logic-tree/query-log
     LpmExplorerRowComponent,
     LpmMetricsTabComponent,
     ClusteringSettingsDialogComponent,
+    ConstraintOverviewDialogComponent,
     SearchComponent,
     GroupByPipe,
     VariantSortPipe,

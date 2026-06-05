@@ -507,7 +507,7 @@
       class="badge bg-success d-inline-flex align-items-center gap-1"
     >
       <i class="bi bi-link-45deg"></i>
-      #{{ pair[0] }} – #{{ pair[1] }}
+      #{{ pair[0] + 1 }} – #{{ pair[1] + 1 }}
       <button
         type="button"
         class="btn-close btn-close-white ms-1"
@@ -521,7 +521,7 @@
       class="badge bg-danger d-inline-flex align-items-center gap-1"
     >
       <i class="bi bi-scissors"></i>
-      #{{ pair[0] }} – #{{ pair[1] }}
+      #{{ pair[0] + 1 }} – #{{ pair[1] + 1 }}
       <button
         type="button"
         class="btn-close btn-close-white ms-1"
@@ -531,7 +531,13 @@
     </span>
 
     <button
-      class="btn btn-sm btn-outline-secondary ms-auto"
+      class="btn btn-sm btn-outline-info ms-auto me-1"
+      (click)="openConstraintOverview()"
+    >
+      <i class="bi bi-diagram-3 me-1"></i>Overview
+    </button>
+    <button
+      class="btn btn-sm btn-outline-secondary"
       (click)="constraintService.clearAll()"
     >
       Clear all
@@ -931,6 +937,20 @@
                       "
                     >
                     </app-variant-info>
+                    <i
+                      *ngIf="hasMustLink(variant.bid)"
+                      class="bi bi-link-45deg text-success ms-1"
+                      [ngbTooltip]="getMustLinkTooltip(variant.bid)"
+                      triggers="hover"
+                      container="body"
+                    ></i>
+                    <i
+                      *ngIf="hasCannotLink(variant.bid)"
+                      class="bi bi-scissors text-danger ms-1"
+                      [ngbTooltip]="getCannotLinkTooltip(variant.bid)"
+                      triggers="hover"
+                      container="body"
+                    ></i>
                   </ng-template>
 
                   <ng-template #subvariantButton>
