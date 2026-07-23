@@ -1,3 +1,9 @@
+## Course Project Submission
+
+This repository contains the final implementation of our Process Mining practical course project, **Interactive Trace Clustering for Partially Ordered Event Data**. It is based on Cortado and extends the existing variant clustering functionality with interactive must-link and cannot-link constraints.
+
+For setup instructions, feature documentation, and the constrained clustering workflow, see [INTERACTIVE_CONSTRAINED_CLUSTERING.md](INTERACTIVE_CONSTRAINED_CLUSTERING.md).
+
 # Cortado
 
 ![lint workflow](https://github.com/cortado-tool/cortado/actions/workflows/lint.yml/badge.svg)
